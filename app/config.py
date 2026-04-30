@@ -2,6 +2,7 @@ from pydantic import (
     AliasChoices,
     Field,
     computed_field,
+    field_serializer,
     field_validator,
     model_validator,
 )
@@ -10,6 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEFAULT_DATABASE_URL = (
     "postgresql+psycopg2://postgres:postgres@localhost:5432/followthru"
 )
+
 DEFAULT_OPENAI_COMPATIBLE_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
@@ -121,7 +123,7 @@ class Settings(BaseSettings):
         "slack_bot_token",
         "slack_signing_secret",
         "slack_app_token",
-        "llm_api_key",
+        #"llm_api_key",
         mode="before",
     )
     @classmethod
@@ -187,6 +189,14 @@ class Settings(BaseSettings):
     @property
     def openai_timeout_seconds(self) -> float:
         return self.llm_timeout_seconds
+
+    @field_serializer(
+        "slack_bot_token",
+        "slack_signing_secret",
+        "slack_app_token",
+    )
+    def serialize_sensitive_values(self, value: str | None):
+        return value
 
 
 settings = Settings()

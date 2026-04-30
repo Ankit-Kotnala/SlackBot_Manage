@@ -20,7 +20,10 @@ from app.domain.schemas.followthru import (
     FollowThruVoiceCommandRequest,
 )
 from app.domain.services.canvas_composer import create_draft_canvas
-from app.domain.services.draft_service import create_draft
+from app.domain.services.draft_service import (
+    build_canvas_title_for_channel,
+    create_draft,
+)
 from app.domain.services.extraction_service import extract_structured_meeting_data
 from app.integrations.openai_client import openai_client
 from app.logger import logger
@@ -72,6 +75,12 @@ class FollowThruExecution:
     extraction: ExtractionResult | None = None
 
 
+@dataclass
+class FollowThruClearResult:
+    cleared_sessions: int = 0
+    cleared_messages: int = 0
+
+
 def handle_followthru_chat(payload: FollowThruChatRequest) -> FollowThruResponse:
     return _handle_followthru_input(
         raw_input=payload.message,
@@ -82,6 +91,43 @@ def handle_followthru_chat(payload: FollowThruChatRequest) -> FollowThruResponse
         source_type=SourceType.text,
         persist_preview_source=False,
     )
+
+
+def clear_followthru_dm_session(channel_id: str | None) -> FollowThruClearResult:
+    if not channel_id:
+        return FollowThruClearResult()
+
+    db = SessionLocal()
+    try:
+        session_ids = [
+            session_id
+            for (session_id,) in (
+                db.query(ChatSession.id)
+                .filter(ChatSession.slack_channel_id == channel_id)
+                .all()
+            )
+        ]
+        if not session_ids:
+            return FollowThruClearResult()
+
+        deleted_messages = (
+            db.query(ChatMessage)
+            .filter(ChatMessage.session_id.in_(session_ids))
+            .delete(synchronize_session=False)
+        )
+        deleted_sessions = (
+            db.query(ChatSession)
+            .filter(ChatSession.id.in_(session_ids))
+            .delete(synchronize_session=False)
+        )
+
+        db.commit()
+        return FollowThruClearResult(
+            cleared_sessions=deleted_sessions,
+            cleared_messages=deleted_messages,
+        )
+    finally:
+        db.close()
 
 
 def handle_followthru_voice_command(
@@ -349,7 +395,17 @@ def _execute_canvas_request(
     tracking_summary = _build_tracking_summary(extraction)
 
     if parsed.mode == FollowThruMode.preview:
-        canvas = create_draft_canvas(extraction, source_label)
+        compact_header = bool(channel_id and channel_id.startswith("D"))
+        canvas = create_draft_canvas(
+            extraction,
+            source_label,
+            title_override=build_canvas_title_for_channel(
+                extraction.meeting_title,
+                channel_id,
+                datetime.now(),
+            ),
+            compact_header=compact_header,
+        )
         return FollowThruExecution(
             mode=FollowThruMode.preview,
             reply=(
@@ -380,10 +436,18 @@ def _execute_canvas_request(
     )
 
     if draft.slack_canvas_id:
-        reply = (
-            f"Published {draft.title}. "
-            f"{tracking_summary} Slack canvas ID: {draft.slack_canvas_id}."
-        )
+        if channel_id and channel_id.startswith("D"):
+            reply = (
+                f"Published standalone canvas {draft.title}. "
+                f"{tracking_summary} "
+                "It should appear in Slack Files/Canvases so you can edit it "
+                f"and share it to channels. Slack canvas ID: {draft.slack_canvas_id}."
+            )
+        else:
+            reply = (
+                f"Published {draft.title}. "
+                f"{tracking_summary} Slack canvas ID: {draft.slack_canvas_id}."
+            )
     elif parsed.mode == FollowThruMode.draft:
         reply = f"Saved local draft {draft.title}. {tracking_summary}"
     else:
