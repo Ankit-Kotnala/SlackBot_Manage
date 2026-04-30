@@ -1,4 +1,3 @@
-import re
 from datetime import datetime
 from uuid import UUID
 
@@ -6,7 +5,6 @@ from app.config import settings
 from app.db.models.draft import Draft, DraftStatus
 from app.db.models.extracted_item import Confidence, ExtractedItem, ItemType
 from app.db.models.source import Source
-from app.db.models.user import User
 from app.db.session import SessionLocal
 from app.domain.schemas.extraction import ExtractionResult
 from app.domain.services.canvas_composer import create_draft_canvas
@@ -21,21 +19,9 @@ def create_draft(
     publish_to_slack: bool = True,
 ) -> tuple[Draft, str]:
     now = datetime.utcnow()
-    display_now = datetime.now()
     resolved_owner_user_id = _resolve_owner_user_id(owner_user_id, source)
-    owner_slack_user_id = _resolve_owner_slack_user_id(resolved_owner_user_id)
-    compact_header = _uses_compact_canvas_title(source.slack_channel_id)
-    canvas_title = build_canvas_title_for_channel(
-        extraction.meeting_title,
-        source.slack_channel_id,
-        display_now,
-    )
-    canvas_content = create_draft_canvas(
-        extraction,
-        source.source_type.value,
-        title_override=canvas_title,
-        compact_header=compact_header,
-    )
+    canvas_content = create_draft_canvas(extraction, source.source_type.value)
+    canvas_title = _build_canvas_title(extraction.meeting_title, now)
     file = None
 
     should_publish = (
@@ -50,7 +36,6 @@ def create_draft(
                 channel_id=source.slack_channel_id,
                 content=canvas_content,
                 title=canvas_title,
-                slack_user_id=owner_slack_user_id,
             )
         except Exception as exc:  # pragma: no cover - external integration
             logger.warning(
@@ -161,63 +146,8 @@ def _resolve_owner_user_id(
     return source.created_by
 
 
-def _resolve_owner_slack_user_id(owner_user_id: UUID | None) -> str | None:
-    if owner_user_id is None:
-        return None
-
-    db = SessionLocal()
-    try:
-        user = db.query(User).filter(User.id == owner_user_id).first()
-        return user.slack_user_id if user else None
-    finally:
-        db.close()
-
-
-def build_canvas_title_for_channel(
-    meeting_title: str,
-    channel_id: str | None,
-    now: datetime | None = None,
-) -> str:
-    current_time = now or datetime.now()
-    raw_title = (meeting_title or "").strip()
-    if _uses_compact_canvas_title(channel_id):
-        descriptor = _build_compact_descriptor(raw_title)
-        return f"{descriptor} | {current_time.strftime('%d %b %I:%M %p')}"
-    normalized = _normalize_meeting_title(raw_title, current_time)
-    return f"Action Canvas - {normalized[:80]}"
-
-
-def _normalize_meeting_title(meeting_title: str, now: datetime) -> str:
+def _build_canvas_title(meeting_title: str, now: datetime) -> str:
     normalized = (meeting_title or "").strip()
     if not normalized:
         normalized = f"Meeting - {now.strftime('%Y-%m-%d')}"
-    return normalized
-
-
-def _build_compact_descriptor(meeting_title: str) -> str:
-    if not meeting_title:
-        return "Meeting Notes"
-
-    tokens = re.findall(r"[A-Za-z0-9']+", meeting_title)
-    if not tokens:
-        return "Meeting Notes"
-
-    stop_words = {
-        "a",
-        "an",
-        "and",
-        "for",
-        "in",
-        "of",
-        "on",
-        "the",
-        "to",
-        "with",
-    }
-    meaningful_tokens = [token for token in tokens if token.lower() not in stop_words]
-    descriptor_tokens = (meaningful_tokens or tokens)[:3]
-    return " ".join(descriptor_tokens)[:40] or "Meeting Notes"
-
-
-def _uses_compact_canvas_title(channel_id: str | None) -> bool:
-    return bool(channel_id and channel_id.startswith("D"))
+    return f"Action Canvas - {normalized[:80]}"

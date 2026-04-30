@@ -1,4 +1,3 @@
-import httpx
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
 
@@ -24,106 +23,21 @@ class SlackClient:
         return response["messages"]
 
     def list_files(
-        self,
-        channel_id: str,
-        ts_from: str | None = None,
-        types: str | None = None,
+        self, channel_id: str, ts_from: str | None = None, types: str = "canvases"
     ):
-        request = {
-            "channel": channel_id,
-            "ts_from": ts_from,
-        }
-        if types:
-            request["types"] = types
-
-        response = self.client.files_list(**request)
+        response = self.client.files_list(
+            channel=channel_id,
+            ts_from=ts_from,
+            types=types,
+        )
         return response["files"]
 
     def get_file_content(self, file_id: str):
         response = self.client.files_info(file=file_id)
         return response["file"]
 
-    def download_text_file(self, file_url: str) -> str:
-        with httpx.Client(timeout=30) as client:
-            response = client.get(
-                file_url,
-                headers={"Authorization": f"Bearer {settings.slack_bot_token}"},
-            )
-            response.raise_for_status()
-            return response.text
-
-    def download_file_bytes(self, file_url: str) -> bytes:
-        with httpx.Client(timeout=30) as client:
-            response = client.get(
-                file_url,
-                headers={"Authorization": f"Bearer {settings.slack_bot_token}"},
-            )
-            response.raise_for_status()
-            return response.content
-
-    def upload_text_file(
-        self,
-        channel_id: str,
-        filename: str,
-        content: str,
-        title: str | None = None,
-    ):
-        response = self.client.files_upload_v2(
-            channel=channel_id,
-            filename=filename,
-            content=content,
-            title=title or filename,
-        )
-        file_info = response.get("file")
-        if not file_info:
-            files = response.get("files") or []
-            file_info = files[0] if files else {}
-        return {
-            "id": file_info.get("id"),
-            "name": file_info.get("name", filename),
-            "title": file_info.get("title", title or filename),
-        }
-
-    def update_message(self, channel_id: str, message_ts: str, text: str):
-        response = self.client.chat_update(channel=channel_id, ts=message_ts, text=text)
-        return {"channel": response["channel"], "ts": response["ts"], "text": text}
-
-    def delete_message(self, channel_id: str, message_ts: str):
-        self.client.chat_delete(channel=channel_id, ts=message_ts)
-        return {"channel": channel_id, "ts": message_ts}
-
-    def delete_canvas(self, canvas_id: str):
-        self.client.canvases_delete(canvas_id=canvas_id)
-        return {"id": canvas_id}
-
-    def upload_canvas(
-        self,
-        channel_id: str,
-        content: str,
-        title: str,
-        slack_user_id: str | None = None,
-    ):
+    def upload_canvas(self, channel_id: str, content: str, title: str):
         document_content = {"type": "markdown", "markdown": content}
-        if channel_id.startswith("D"):
-            response = self.client.canvases_create(
-                title=title,
-                document_content=document_content,
-            )
-            canvas_id = response["canvas_id"]
-            if slack_user_id:
-                try:
-                    self.client.canvases_access_set(
-                        canvas_id=canvas_id,
-                        access_level="write",
-                        user_ids=[slack_user_id],
-                    )
-                except SlackApiError:
-                    pass
-            return {
-                "id": canvas_id,
-                "title": title,
-                "location": "standalone",
-            }
 
         try:
             response = self.client.conversations_canvases_create(
@@ -131,11 +45,7 @@ class SlackClient:
                 title=title,
                 document_content=document_content,
             )
-            return {
-                "id": response["canvas_id"],
-                "title": title,
-                "location": "conversation",
-            }
+            return {"id": response["canvas_id"], "title": title}
         except SlackApiError as exc:
             if exc.response.get("error") != "channel_canvas_already_exists":
                 raise
@@ -154,11 +64,7 @@ class SlackClient:
                     }
                 ],
             )
-            return {
-                "id": canvas["canvas_id"],
-                "title": title,
-                "location": "conversation",
-            }
+            return {"id": canvas["canvas_id"], "title": title}
 
 
 slack_client = SlackClient()
